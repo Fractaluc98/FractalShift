@@ -23,7 +23,7 @@ jobs:
         include:
           - os: windows-latest
             name: Windows
-          - os: macos-14
+          - os: macos-latest
             name: macOS
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
