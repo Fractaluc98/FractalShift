@@ -1,0 +1,27 @@
+# FractalShift – Entwicklungsstand
+
+## v0.1.0 (14.12.2026)
+Erste vollständige Version, alle besprochenen Funktionen (Kern + Extras).
+
+**Engine (Source/ShiftEngine.h)**
+- Zyklus startet immer auf einer Grid-Grenze; Chunk 0 = Live-Eingang (wird aufgenommen), Chunk k = Slice um k × Pitch verschoben.
+- Tape: Resampling mit 4-Punkt-Lagrange. Gegen Aliasing wird der Slice beim Aufnehmen als Mip-Kette (Halbband-FIR, 9 Stufen) gespeichert; schnelle Chunks lesen die passende Stufe.
+- Clean: zwei Hann-Grains, Grain-Größe schrumpft bei hoher Transposition, kein Sprung innerhalb eines Grains.
+- Klickschutz: Kosinus-Fades pro Chunk (0,5 ms rein, Fade Out einstellbar), abgebrochene Zyklen laufen als 2-ms-Tail aus, Aufnahme immer in den anderen von zwei Slots.
+- Lange Kaskaden laufen über Grid-Grenzen weiter; Änderungen an Grid/Pitch/Chunks/Mode/Scale/Range starten an der nächsten Grenze neu. Maximal 4 Takte pro Kaskade.
+- Host-Sync über PPQ, Sprünge im Transport (Loop, Locate) werden erkannt; ohne laufenden Transport läuft eine interne Uhr mit Host-Tempo (sonst 120 BPM).
+- Latenz 0, Mono und Stereo.
+
+**Plugin**
+- 17 Parameter mit festen IDs (nur anhängen, nie umbenennen). Hold wird nie in Presets oder im Projekt gespeichert.
+- 18 Werks-Presets (Rise, Fall, Scale, Rhythm, Hold), User-Presets in Dokumente/Fractaluc/FractalShift/Presets (*.fspreset).
+- Presets setzen jeden Parameter einzeln mit Host-Benachrichtigung (bekannter Fehler aus FractalGrain vermieden).
+- Undo/Redo, A/B-Vergleich, INIT.
+
+**Oberfläche**
+- Treppen-Anzeige live, einheitliche Bedienung (Shift fein, Doppelklick/Cmd-Strg-Klick Standard, Rechtsklick-Menü, Mausrad überall), Wert nur beim Ziehen (Fade Out immer), Info-Leiste mit Erklärung, Pegelanzeige, frei skalierbar (70–200 %). Oberfläche auf Englisch.
+
+**Tests (tests/Tests.cpp, alle bestanden lokal unter Linux)**
+Transparenz bei 1 Chunk, sample-genaue Wiederholung, Tonhöhe ±12 in Tape und Clean, Aliasing (−64 dB), Scale Lock/Bounce, alle Werks-Presets ohne Klicks/NaN, Presets/State/User-Presets/A/B, Trigger-Modi inkl. MIDI, Stille, Loop-Sprung, Tempowechsel, Stopp, Mono, 44,1/96 kHz, UI-Snapshot.
+
+**Noch nicht getestet:** in Ableton (Mac) und Cubase (Windows).

@@ -1,0 +1,118 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JUCE_TAG: 8.0.4
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-14
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        id: juce-cache
+        uses: actions/cache@v4
+        with:
+          path: JUCE
+          key: juce-${{ env.JUCE_TAG }}
+
+      - name: Get JUCE (with retries)
+        if: steps.juce-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git JUCE && break
+            echo "clone failed, retry $i"; rm -rf JUCE; sleep 15
+          done
+          test -f JUCE/CMakeLists.txt
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.name }}" = "macOS" ]; then
+            cmake -B build -DJUCE_DIR="$PWD/JUCE" -DFS_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          else
+            cmake -B build -DJUCE_DIR="$PWD/JUCE" -DFS_BUILD_TESTS=ON
+          fi
+
+      - name: Build plugin
+        run: cmake --build build --config Release --target FractalShift_All --parallel 4
+
+      - name: Build and run offline tests
+        shell: bash
+        run: |
+          cmake --build build --config Release --target FractalShiftTests --parallel 4
+          exe=$(find build -type f \( -name FractalShiftTests -o -name FractalShiftTests.exe \) | head -1)
+          "$exe"
+
+      - name: Sign (macOS, ad-hoc)
+        if: matrix.name == 'macOS'
+        run: |
+          codesign --force --deep -s - build/FractalShift_artefacts/Release/VST3/FractalShift.vst3
+          codesign --force --deep -s - build/FractalShift_artefacts/Release/AU/FractalShift.component
+
+      - name: pluginval (Windows)
+        if: matrix.name == 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl -sL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+          7z x -y pv.zip > /dev/null
+          ./pluginval.exe --strictness-level 7 --validate-in-process --skip-gui-tests --timeout-ms 600000 --validate build/FractalShift_artefacts/Release/VST3/FractalShift.vst3
+
+      - name: pluginval (macOS)
+        if: matrix.name == 'macOS'
+        continue-on-error: true
+        run: |
+          curl -sL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pv.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 7 --validate-in-process --skip-gui-tests --timeout-ms 600000 --validate build/FractalShift_artefacts/Release/VST3/FractalShift.vst3
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.name }}" = "macOS" ]; then
+            cd build/FractalShift_artefacts/Release
+            mkdir -p pkg && cp -R VST3/FractalShift.vst3 AU/FractalShift.component pkg/
+            cd pkg && ditto -c -k . ../../../../dist/FractalShift-macOS.zip
+          else
+            cd build/FractalShift_artefacts/Release/VST3
+            7z a -tzip ../../../../dist/FractalShift-Windows.zip FractalShift.vst3 > /dev/null
+          fi
+          ls -la "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FractalShift-${{ matrix.name }}
+          path: dist/FractalShift-${{ matrix.name }}.zip
+
+      - name: Publish to release "download"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view download >/dev/null 2>&1 || gh release create download --title "Latest build" --notes "Automatic build of main" || true
+          gh release upload download "dist/FractalShift-${{ matrix.name }}.zip" --clobber
