@@ -41,6 +41,8 @@ namespace id
     static constexpr const char* rollShape = "rollShape";
     static constexpr const char* rollPitch = "rollPitch";
     static constexpr const char* rollBuild = "rollBuild";
+    // v0.3 STEP detection (appended)
+    static constexpr const char* stepDetect = "stepDetect";
 }
 
 // ---------------------------------------------------------------- grid
@@ -104,6 +106,8 @@ inline double rollToBeats (int i)                { static const double v[] = { 0
 inline const juce::StringArray& rollShapeNames() { static const juce::StringArray n { "Steps", "Smooth" }; return n; }
 inline const juce::StringArray& resetNames()     { static const juce::StringArray n { "Off", "2", "4", "8", "12", "16", "24", "32" }; return n; }
 inline int resetCountFor (int index)             { static const int v[] = { 0, 2, 4, 8, 12, 16, 24, 32 }; return v[juce::jlimit (0, 7, index)]; }
+inline const juce::StringArray& detectNames()    { static const juce::StringArray n { "Auto", "Every 1/4", "Every 1/2", "Every Bar", "Every 2 Bars" }; return n; }
+inline double detectBeats (int i)                { static const double v[] = { 0, 1, 2, 4, 8 }; return v[juce::jlimit (0, 4, i)]; }
 inline const juce::StringArray& triggerNames()   { static const juce::StringArray n { "Always", "Hold", "Chance" }; return n; }
 
 // ---------------------------------------------------------------- settings snapshot
@@ -349,6 +353,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
               AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " st"; })));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { id::rollBuild, 1 }, "Roll Build", NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.5f,
               AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    // v0.3: STEP detection
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::stepDetect, 1 }, "Snippets", detectNames(), 0));
     return l;
 }
 } // namespace fs

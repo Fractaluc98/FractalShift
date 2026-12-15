@@ -5,7 +5,8 @@ static const char* paramOrder[] = { fs::id::grid, fs::id::pitch, fs::id::fine, f
                                     fs::id::mode, fs::id::scale, fs::id::range, fs::id::rangeMode, fs::id::decay,
                                     fs::id::drift, fs::id::spread, fs::id::trigger, fs::id::chance, fs::id::hold,
                                     fs::id::mix, fs::id::output, fs::id::sens, fs::id::loopBars, fs::id::resetCount,
-                                    fs::id::rollLen, fs::id::rollFrom, fs::id::rollTo, fs::id::rollShape, fs::id::rollPitch, fs::id::rollBuild };
+                                    fs::id::rollLen, fs::id::rollFrom, fs::id::rollTo, fs::id::rollShape, fs::id::rollPitch, fs::id::rollBuild,
+                                    fs::id::stepDetect };
 
 FractalShiftProcessor::FractalShiftProcessor()
     : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
@@ -109,10 +110,12 @@ void FractalShiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         stepEngine.setSensitivity (p[pSens]->load());
         stepEngine.setLoopBars (fs::loopBarsFor ((int) p[pLoop]->load()));
         stepEngine.setResetCount (fs::resetCountFor ((int) p[pReset]->load()));
+        stepEngine.setDetect ((int) p[pDetect]->load());
         stepEngine.setMix (p[pMix]->load());
         stepEngine.setOutputDb (p[pOut]->load());
         fs::StepEngine::Timing st { t.hostValid, t.playing, t.ppq, t.bpm };
         stepEngine.process (buffer, st);
+        engine.uiChunk.store (-1);   // cascade engine is idle in STEP mode (no stale "playing" display)
         return;
     }
     engine.process (buffer, t);
@@ -176,6 +179,7 @@ void FractalShiftProcessor::loadFactory (int index)
     m[fs::id::sens] = d.sens;            m[fs::id::loopBars] = (float) d.loop;  m[fs::id::resetCount] = (float) d.resetAfter;
     m[fs::id::rollLen] = (float) d.rollLen; m[fs::id::rollFrom] = (float) d.rollFrom; m[fs::id::rollTo] = (float) d.rollTo;
     m[fs::id::rollShape] = (float) d.rollShape; m[fs::id::rollPitch] = d.rollPitch; m[fs::id::rollBuild] = d.rollBuild;
+    m[fs::id::stepDetect] = (float) d.detect;
     currentFactory = index;
     currentUserFile = juce::File();
     applyValues (m, d.name);

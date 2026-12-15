@@ -15,6 +15,8 @@ struct PresetData
     float sens = 0.6f; int loop = 5; int resetAfter = 0;
     // ROLL mode (mode = 3): length 0=1/2 1=1 2=2 3=4 bars | from 0=1/4 1=1/8 2=1/16 | to 0=1/8 1=1/16 2=1/32 3=1/64 | shape 0 Steps 1 Smooth
     int rollLen = 1; int rollFrom = 0; int rollTo = 2; int rollShape = 0; float rollPitch = 12.0f; float rollBuild = 0.5f;
+    // STEP snippet detection: 0 Auto (detects hits and note changes) 1=1/4 2=1/2 3=1 Bar 4=2 Bars (fixed, locked to the song)
+    int detect = 0;
 };
 
 // grid index: 1=1/32 4=1/16 6=1/8T 7=1/8 8=1/8D 10=1/4 13=1/2
@@ -63,17 +65,20 @@ inline const std::vector<PresetData>& factoryPresets()
         { "Step Hungarian",     "Step",    7,   1, 0.f,  4, 3.0f, 2, 7, 0, 0, 0.0f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 5, 0 },
         { "Step Fifths x4",     "Step",    7,   1, 0.f,  4, 3.0f, 2,11, 0, 0, 0.0f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 0, 2 },
         { "Step Pent. Bounce",  "Step",    7,   1, 0.f,  4, 3.0f, 2, 8, 1, 0, 0.0f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 5, 0 },
-        // ---- v0.2 ROLL presets: kick rolls at the end of every loop (or while HOLD / a MIDI note is held)
+        // ---- v0.2 ROLL presets: kick rolls in the last bar(s) of every 4 bars (Hitech Roll: every 8) (or while HOLD / a MIDI note is held)
         //  name                    cat    grid pit fine ch fade mo sc rg rm dec  drift  spr  trg ch  mix out  sens loop rst  len from to shape pitch build
-        { "Kick Roll Classic",     "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   1, 0, 2, 0,  12.f, .5f },
-        { "Kick Roll Smooth Rise", "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.40f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   1, 0, 3, 1,  12.f, .7f },
-        { "Kick Roll 2 Bar Tension","Roll", 7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.30f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   2, 0, 2, 0,  24.f, .8f },
-        { "Kick Roll Drop Down",   "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f, -0.30f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   1, 1, 2, 0, -12.f, .3f },
-        { "Kick Roll Minor Steps", "Roll",  7, 0, 0.f, 4, 3.0f, 3, 2, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   1, 0, 1, 0,  12.f, .4f },
-        { "Kick Roll Half Bar",    "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.20f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   0, 1, 2, 0,   7.f, .4f },
-        { "Kick Roll Ping-Pong",   "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.10f, 0.6f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   1, 0, 2, 1,   5.f, .5f },
-        { "Kick Roll Hold",        "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f,  0.20f, 0.0f, 1, .5f, 1.f, 0.f, .6f, 4, 0,   1, 0, 2, 0,  12.f, .5f },
-        { "Hitech Roll 4 Bars",    "Roll",  7, 0, 0.f, 4, 1.5f, 3, 0, 0, 0, 0.f,  0.50f, 0.2f, 0, .5f, 1.f, 0.f, .6f, 5, 0,   3, 0, 3, 0,  24.f, .9f },
+        { "Kick Roll Classic",     "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 2, 0,  12.f, .5f },
+        { "Kick Roll Smooth Rise", "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.40f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 3, 1,  12.f, .7f },
+        { "Kick Roll 2 Bar Tension","Roll", 7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.30f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   2, 0, 2, 0,  24.f, .8f },
+        { "Kick Roll Drop Down",   "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f, -0.30f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 1, 2, 0, -12.f, .3f },
+        { "Kick Roll Minor Steps", "Roll",  7, 0, 0.f, 4, 3.0f, 3, 2, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 1, 0,  12.f, .4f },
+        { "Kick Roll Half Bar",    "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.20f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   0, 1, 2, 0,   7.f, .4f },
+        { "Kick Roll Ping-Pong",   "Roll",  7, 0, 0.f, 4, 2.0f, 3, 0, 0, 0, 0.f,  0.10f, 0.6f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 2, 1,   5.f, .5f },
+        { "Kick Roll Hold",        "Roll",  7, 0, 0.f, 4, 3.0f, 3, 0, 0, 0, 0.f,  0.20f, 0.0f, 1, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 2, 0,  12.f, .5f },
+        { "Hitech Roll 4 Bars",    "Roll",  7, 0, 0.f, 4, 1.5f, 3, 0, 0, 0, 0.f,  0.50f, 0.2f, 0, .5f, 1.f, 0.f, .6f, 4, 0,   3, 0, 3, 0,  24.f, .9f },
+        // ---- v0.3 STEP presets with a fixed snippet length (one snippet per bar / per half bar)
+        { "Step Every Bar",        "Step",  7, 1, 0.f, 4, 3.0f, 2, 0, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 5, 0,   1, 0, 2, 0,  12.f, .5f, 3 },
+        { "Step Half Bar Minor",   "Step",  7, 1, 0.f, 4, 3.0f, 2, 2, 0, 0, 0.f,  0.00f, 0.0f, 0, .5f, 1.f, 0.f, .6f, 3, 0,   1, 0, 2, 0,  12.f, .5f, 2 },
     };
     return p;
 }

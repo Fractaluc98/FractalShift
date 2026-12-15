@@ -63,6 +63,7 @@ public:
         liveEnv = 1.0f; liveStep = 1.0f;
         clockPpq = 0.0; lastGridIdx = INT64_MIN; wasPlaying = false; clockGrid = -1;
         restartPending = false;
+        resync = false;
         uiChunk.store (-1);
     }
 
@@ -89,6 +90,7 @@ public:
     std::atomic<float> uiBpm { 120.0f };
     std::atomic<float> uiPeakL { 0.0f }, uiPeakR { 0.0f };
     std::atomic<int>   uiCycleCount { 0 };
+    std::atomic<double> uiPpq { 0.0 };       // song position of the engine clock (beats)
 
     double getSampleRate() const { return sampleRate; }
 
@@ -112,6 +114,7 @@ public:
         wasPlaying = hostClock;
 
         const double g = clockBeats();
+        uiPpq.store (clockPpq);
         if (clockGrid != clockKey())
         {
             clockGrid = clockKey();
@@ -234,6 +237,7 @@ private:
         const double into = ppq - (double) lastGridIdx * g;
         if (into < bps * 2.0) --lastGridIdx;   // we are on a boundary: let it fire
         clockGrid = clockKey();
+        resync = true;                         // first cascade after a jump starts on a beat
     }
 
     void abortCycle()
@@ -290,10 +294,36 @@ private:
             const bool stop = triggerMode == 1 && ! holdActive();
             if (! restartPending && ! stop && remaining > 0.010 * sampleRate)
                 return;                       // long cascade keeps running across boundaries
-            abortCycle();
+            if (remaining <= 1.0)
+            {
+                // the cascade ends right here and its last chunk has already faded out:
+                // the live input comes back with the short 0.5 ms fade instead of the
+                // 2 ms abort crossfade, so the next hit (e.g. the drop kick after a roll)
+                // keeps its attack
+                cycle.active = false;
+                liveEnv = 0.0f;
+                liveStep = (float) (1.0 / fadeInSamples);
+            }
+            else
+                abortCycle();
         }
-        restartPending = false;
+        if (restartPending) { restartPending = false; resync = true; }
+        // After a preset/setting change or a transport jump the next cascade waits for a
+        // beat (or a whole grid if the grid is longer than a beat). Otherwise a short
+        // cascade can lock onto the quiet tail between two hits and swallow the hits.
+        if (resync)
+        {
+            if (settings.mode != 3 && ! onBeatGrid (beat)) return;
+            resync = false;
+        }
         if (shouldStart (beat)) startCycle (bpm);
+    }
+
+    bool onBeatGrid (double beat) const
+    {
+        const double align = juce::jmax (1.0, clockBeats());
+        double pos = std::fmod (beat, align); if (pos < 0) pos += align;
+        return pos < 1.0e-4 || align - pos < 1.0e-4;
     }
 
     void startCycle (double bpm)
@@ -528,5 +558,6 @@ private:
     int clockGrid = -1;
     bool wasPlaying = false;
     bool restartPending = false;
+    bool resync = false;
 };
 } // namespace fs

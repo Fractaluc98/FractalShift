@@ -12,6 +12,7 @@
 // to the host, which compensates it (Cubase, Ableton).
 
 #include "Params.h"
+#include "OnsetDetector.h"
 #include <signalsmith-stretch/signalsmith-stretch.h>
 #include <atomic>
 #include <vector>
@@ -24,6 +25,7 @@ public:
     static constexpr int numShifters = 3;
     static constexpr int maxChunk = 1024;   // internal processing chunk
     static constexpr int ringSize = 1 << 15;
+    static constexpr int maxPre = 8192;     // longest pre-roll before a detected snippet
 
     void prepare (double sr, int nch)
     {
@@ -39,13 +41,8 @@ public:
         }
         latency = shifters[0].st.inputLatency() + shifters[0].st.outputLatency();
         for (auto& r : ring) r.assign ((size_t) ringSize, 0.0f);
-        for (auto& d : scratch) d.assign ((size_t) maxChunk, 0.0f);
-        backoff = (int) (0.004 * sr);
-        minGap = (int) (0.06 * sr);
-        aFast = 1.0f - (float) std::exp (-1.0 / (0.0025 * sr));
-        // reference level: rises slowly (so an attack stands out), falls fast (so the next hit after a decay is caught)
-        aSlowUp = 1.0f - (float) std::exp (-1.0 / (0.08 * sr));
-        aSlowDown = 1.0f - (float) std::exp (-1.0 / (0.025 * sr));
+        for (auto& d : scratch) d.assign ((size_t) maxPre, 0.0f);
+        detector.prepare (sr);
         mixS.reset (sr, 0.02); outS.reset (sr, 0.02);
         resetAll();
     }
@@ -62,8 +59,9 @@ public:
         shifters[0].st.setTransposeSemitones (0.0f);
         current = 0;
         step = -1;
-        fastPow = slowPow = 0.0f;
-        sinceOnset = minGap;
+        detector.reset();
+        lastDetIdx = INT64_MIN;
+        freePpq = 0;
         wasPlaying = false;
         lastLoopIdx = INT64_MIN;
         expectedPpq = 0.0;
@@ -73,9 +71,10 @@ public:
 
     // ---- controls
     void setSettings (const Settings& s) { settings = s; }
-    void setSensitivity (float s)        { sens = juce::jlimit (0.0f, 1.0f, s); }
+    void setSensitivity (float s)        { sens = juce::jlimit (0.0f, 1.0f, s); detector.setSensitivity (sens); }
     void setLoopBars (int bars)          { loopBars = bars; }
     void setResetCount (int n)           { resetCount = n; }
+    void setDetect (int d)               { detect = juce::jlimit (0, 4, d); }
     void setMix (float m)                { mixS.setTargetValue (m); }
     void setOutputDb (float db)          { outS.setTargetValue (juce::Decibels::decibelsToGain (db)); }
     void requestReset()                  { resetRequested.store (true); }
@@ -99,13 +98,16 @@ public:
         if (playing && (! wasPlaying || std::abs (t.ppq - expectedPpq) > 0.02)) { step = -1; lastLoopIdx = INT64_MIN; }
         wasPlaying = playing;
         if (resetRequested.exchange (false)) step = -1;
+        if (playing && ! wasPlayingDet) lastDetIdx = INT64_MIN;   // fixed grid: first snippet right on the start
+        wasPlayingDet = playing;
 
         for (int pos = 0; pos < n; pos += maxChunk)
         {
             const int len = juce::jmin (maxChunk, n - pos);
             float* io[2] = { buffer.getWritePointer (0) + pos, buffer.getWritePointer (nch > 1 ? 1 : 0) + pos };
-            const double ppq0 = t.ppq + pos * bps;
+            const double ppq0 = playing ? t.ppq + pos * bps : freePpq;
             processChunk (io, nch, len, playing, ppq0, bps, peak);
+            freePpq = playing ? ppq0 + len * bps : freePpq + len * bps;
         }
         expectedPpq = t.ppq + n * bps;
         uiPeakL.store (peak[0]);
@@ -124,40 +126,46 @@ private:
 
     void processChunk (float** io, int nch, int len, bool playing, double ppq0, double bps, float* peak)
     {
-        // 1) write input to the history ring, find events (loop boundaries, onsets)
-        const float thr = (float) std::pow (10.0, juce::jmap (sens, 0.0f, 1.0f, 15.0f, 2.5f) / 10.0);
-        const float gate = (float) std::pow (10.0, juce::jmap (sens, 0.0f, 1.0f, -50.0f, -68.0f) / 10.0);
+        // 1) write input to the history ring, find events (loop boundaries, snippets)
         const double loopBeats = loopBars > 0 ? 4.0 * loopBars : 0.0;
+        const double detBeats = detectBeats (detect);
 
         int seg = 0;   // processed up to here
         for (int i = 0; i < len; ++i)
         {
             const juce::int64 abs = clock + i;
-            float p = 0;
+            float mono = 0;
             for (int c = 0; c < nch; ++c)
             {
                 ring[c][(size_t) (abs & (ringSize - 1))] = io[c][i];
-                p += io[c][i] * io[c][i];
+                mono += io[c][i];
             }
-            p /= (float) nch;
+            mono /= (float) nch;
+            const double ppq = ppq0 + i * bps;
 
             if (playing && loopBeats > 0)
             {
-                const auto li = (juce::int64) std::floor ((ppq0 + i * bps + 1.0e-7) / loopBeats);
+                const auto li = (juce::int64) std::floor ((ppq + 1.0e-7) / loopBeats);
                 if (li != lastLoopIdx) { if (lastLoopIdx != INT64_MIN) step = -1; lastLoopIdx = li; }
             }
 
-            fastPow += aFast * (p - fastPow);
-            const bool onset = sinceOnset >= minGap && fastPow > gate && fastPow > slowPow * thr;
-            slowPow += (p > slowPow ? aSlowUp : aSlowDown) * (p - slowPow);
-            ++sinceOnset;
+            const bool autoOnset = detector.push (mono);
+            bool onset = false;
+            if (detect > 0)
+            {
+                const auto di = (juce::int64) std::floor ((ppq + 1.0e-7) / detBeats);
+                if (di != lastDetIdx) { lastDetIdx = di; onset = true; }
+            }
+            else
+            {
+                onset = autoOnset;
+            }
 
             if (onset)
             {
-                sinceOnset = 0;
                 renderSegment (io, nch, seg, i);   // everything before the onset with the old setup
                 seg = i;
-                startSnippet (abs, nch);
+                startSnippet (abs, nch, detect > 0 ? 0 : juce::jmin (maxPre, detector.attackOffset()));
             }
         }
         renderSegment (io, nch, seg, len);
@@ -213,7 +221,7 @@ private:
         }
     }
 
-    void startSnippet (juce::int64 absOnset, int nch)
+    void startSnippet (juce::int64 absOnset, int nch, int back)
     {
         // counter
         ++step;
@@ -230,7 +238,7 @@ private:
         if (idx < 0) idx = (current + 1) % numShifters;
         auto& s = shifters[(size_t) idx];
 
-        const juce::int64 start = absOnset - backoff;          // a few ms before detection = real attack
+        const juce::int64 start = absOnset - back;             // a few ms before detection = real attack
         s.st.reset();
         s.st.setTransposeSemitones (step <= 0 ? 0.0f : semisForChunk (settings, step));
         // pre-roll the attack from the history ring so the shifter starts exactly at the transient
@@ -239,9 +247,13 @@ private:
             for (int c = 0; c < 2; ++c) std::fill (scratch[c].begin(), scratch[c].begin() + pre, 0.0f);
             for (int c = 0; c < nch; ++c)
                 for (int i = 0; i < pre; ++i) scratch[c][(size_t) i] = dryRing (c, start + i);
-            const float* in[2] = { scratch[0].data(), scratch[nch > 1 ? 1 : 0].data() };
-            float* out[2] = { s.out[0].data(), s.out[nch > 1 ? 1 : 0].data() };
-            s.st.process (in, pre, out, pre);   // output is pre-onset silence, discarded
+            for (int done = 0; done < pre; done += maxChunk)   // output is pre-onset silence, discarded
+            {
+                const int n = juce::jmin (maxChunk, pre - done);
+                const float* in[2] = { scratch[0].data() + done, scratch[nch > 1 ? 1 : 0].data() + done };
+                float* out[2] = { s.out[0].data(), s.out[nch > 1 ? 1 : 0].data() };
+                s.st.process (in, n, out, n);
+            }
         }
         const juce::int64 audible = start + latency;
         s.live = true;
@@ -253,7 +265,7 @@ private:
     }
 
     double sampleRate = 48000;
-    int channels = 2, latency = 0, backoff = 192, minGap = 2880;
+    int channels = 2, latency = 0;
     Shifter shifters[numShifters];
     int current = 0;
     std::vector<float> ring[2], scratch[2];
@@ -265,11 +277,16 @@ private:
     int step = -1;
     std::atomic<bool> resetRequested { false };
 
-    float fastPow = 0, slowPow = 0, aFast = 0.01f, aSlowUp = 0.001f, aSlowDown = 0.001f;
-    int sinceOnset = 0;
     bool wasPlaying = false;
     juce::int64 lastLoopIdx = INT64_MIN;
     double expectedPpq = 0;
     juce::SmoothedValue<float> mixS, outS;
+
+    // snippet detection
+    OnsetDetector detector;
+    int detect = 0;
+    juce::int64 lastDetIdx = INT64_MIN;
+    bool wasPlayingDet = false;
+    double freePpq = 0;
 };
 } // namespace fs

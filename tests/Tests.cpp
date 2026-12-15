@@ -394,6 +394,123 @@ int main()
         CHECK (maxJump (out, 0, (int) out.size()) < 0.2f, "no clicks");
     }
 
+    // ------------------------------------------------------------------ v0.3 fixes
+    const double beat = sr / 2.0;   // 120 bpm
+    auto kickLoop = [&] (int beats)
+    {
+        std::vector<float> v ((size_t) (beats * beat), 0.0f);
+        for (int b = 0; b < beats; ++b)
+        {
+            double ph = 0;
+            for (int i = 0; i < (int) (0.4 * sr); ++i)
+            {
+                const double tt = i / sr, f = 50.0 + 100.0 * std::exp (-tt * 30.0);
+                ph += 2.0 * juce::MathConstants<double>::pi * f / sr;
+                v[(size_t) (b * beat + i)] = 0.8f * (float) (std::sin (ph) * std::exp (-tt * 12.0));
+            }
+        }
+        return v;
+    };
+
+    std::printf ("\n[14] preset change while playing: the cascade stays on the beat\n");
+    {
+        Rig r;
+        r.proc.loadFactory (13);                                   // Bounce Machine
+        auto pre = kickLoop (8);
+        pre.resize ((size_t) (7.3 * beat));
+        r.ph.ppq = 0; r.run (pre);                                 // ends between two beats
+        int stutter = -1;
+        for (int i = 0; i < (int) fs::factoryPresets().size(); ++i)
+            if (juce::String (fs::factoryPresets()[(size_t) i].name) == "Hitech Stutter") stutter = i;
+        r.proc.loadFactory (stutter);
+        // continue the same kick pattern from where the song is now
+        auto in = kickLoop (16);
+        const int offset = (int) (pre.size() % (size_t) beat);
+        std::vector<float> cont (in.size() - (size_t) beat);
+        for (size_t i = 0; i < cont.size(); ++i) cont[i] = in[i + (size_t) offset];
+        auto out = r.run (cont);
+        // every kick attack (first 50 ms after each beat) must come through
+        double worst = 1.0e9;
+        for (int b = 2; b < 14; ++b)
+        {
+            const int a = (int) (b * beat) - offset;
+            if (a < 0) continue;
+            worst = juce::jmin (worst, rms (out, a, a + 2400) / rms (cont, a, a + 2400));
+        }
+        std::printf ("        weakest kick after the change: %.2f x input\n", worst);
+        CHECK (worst > 0.7, "Hitech Stutter after a preset change still plays every kick");
+    }
+
+    std::printf ("\n[15] ROLL presets: a roll in the last bar of every 4 bars\n");
+    {
+        Rig r;
+        r.proc.loadFactory (36);                                   // Kick Roll Classic
+        CHECK (juce::String (fs::factoryPresets()[36].name) == "Kick Roll Classic", "preset index");
+        auto in = kickLoop (32);
+        auto out = r.run (in);
+        juce::String bars;
+        for (int b = 0; b < 8; ++b)
+        {
+            double d = 0, e = 0;
+            for (int i = (int) (b * 4 * beat); i < (int) ((b + 1) * 4 * beat); ++i) { d += std::pow (out[(size_t) i] - in[(size_t) i], 2.0); e += in[(size_t) i] * in[(size_t) i]; }
+            bars << (std::sqrt (d / e) > 0.1 ? "R" : ".");
+        }
+        std::printf ("        bars 1-8: %s\n", bars.toRawUTF8());
+        CHECK (bars == "...R...R", "roll in bar 4 and bar 8, other bars untouched");
+    }
+
+    std::printf ("\n[16] STEP detection: new notes without a level drop, no false snippets\n");
+    {
+        auto runStep = [&] (const std::vector<float>& in, int detect, float sensV, juce::String* seq = nullptr)
+        {
+            Rig k; k.set (fs::id::mode, 2); k.set (fs::id::pitch, 1); k.set (fs::id::loopBars, 0);
+            k.set (fs::id::sens, sensV); k.set (fs::id::stepDetect, (float) detect);
+            auto out = k.run (in);
+            if (seq != nullptr)
+            {
+                const int lat = k.proc.stepEngine.getLatency();
+                for (int b = 0; b < 4; ++b)
+                {
+                    const int a0 = (int) (b * 2 * beat) + lat + 6000;
+                    const double f = freqOf (out, a0, a0 + 24000, sr), f0 = freqOf (in, a0 - lat, a0 - lat + 24000, sr);
+                    *seq << juce::roundToInt (12.0 * std::log2 (f / f0)) << " ";
+                }
+            }
+            return k.proc.stepEngine.uiOnsets.load();
+        };
+        // one held note per half bar (2 s / 2), changes without any gap
+        const int notes[] = { 0, 3, 7, 5, 10, 8, 2, 12 };
+        std::vector<float> legato ((size_t) (8 * beat * 2), 0.0f);
+        double ph = 0;
+        for (size_t i = 0; i < legato.size(); ++i)
+        {
+            const int n = notes[(i / (size_t) (2 * beat)) % 8];
+            ph += 2.0 * juce::MathConstants<double>::pi * 220.0 * std::pow (2.0, n / 12.0) / sr;
+            legato[i] = 0.3f * (float) std::sin (ph);
+        }
+        const int on = runStep (legato, 0, 0.6f);
+        std::printf ("        legato note changes (Auto): %d of 8\n", on);
+        CHECK (on == 8, "every new note is a new snippet");
+
+        std::vector<float> vib ((size_t) (8 * beat), 0.0f), noise (vib.size());
+        juce::Random rnd (3);
+        ph = 0;
+        for (size_t i = 0; i < vib.size(); ++i)
+        {
+            ph += 2.0 * juce::MathConstants<double>::pi * 220.0 * std::pow (2.0, 0.5 / 12.0 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.0 * i / sr)) / sr;
+            vib[i] = 0.25f * (float) (2.0 * (ph / (2.0 * juce::MathConstants<double>::pi) - std::floor (ph / (2.0 * juce::MathConstants<double>::pi))) - 1.0);
+            noise[i] = 0.1f * (rnd.nextFloat() * 2.0f - 1.0f);
+        }
+        const int ov = runStep (vib, 0, 0.6f), on2 = runStep (noise, 0, 0.6f);
+        std::printf ("        steady saw with vibrato: %d, steady noise: %d snippet(s)\n", ov, on2);
+        CHECK (ov == 1 && on2 == 1, "a steady sound stays one snippet");
+
+        juce::String seq;
+        const int fixedOn = runStep (legato, 2, 0.6f, &seq);   // Every 1/2 = one snippet per 2 beats
+        std::printf ("        Every 1/2: %d snippets, steps %s\n", fixedOn, seq.toRawUTF8());
+        CHECK (fixedOn == 8 && seq.trim() == "0 1 2 3", "fixed grid: one snippet per half bar, locked to the song");
+    }
+
     std::printf ("\n[11] UI snapshot\n");
     {
         Rig r; r.proc.loadFactory (8);
@@ -410,13 +527,14 @@ int main()
         ed->setSize (FractalShiftEditor::baseW * 3 / 4, FractalShiftEditor::baseH * 3 / 4);
         auto small = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
         ed->setSize (FractalShiftEditor::baseW, FractalShiftEditor::baseH);
-        r.proc.loadFactory ((int) fs::factoryPresets().size() - 13);
+        auto byName = [] (const char* n) { for (int i = 0; i < (int) fs::factoryPresets().size(); ++i) if (juce::String (fs::factoryPresets()[(size_t) i].name) == n) return i; return 0; };
+        r.proc.loadFactory (byName ("Step Every Bar"));
         r.run (sine (220, sr, 4800));
         std::unique_ptr<juce::AudioProcessorEditor> ed2 (r.proc.createEditor());   // constructor syncs the mode layout
         auto stepImg = ed2->createComponentSnapshot (ed2->getLocalBounds(), true, 1.0f);
         juce::File f3 (juce::File::getCurrentWorkingDirectory().getChildFile ("shots/ui_step.png")); f3.deleteFile();
         juce::FileOutputStream os3 (f3); juce::PNGImageFormat().writeImageToStream (stepImg, os3);
-        r.proc.loadFactory ((int) fs::factoryPresets().size() - 9);   // first roll preset
+        r.proc.loadFactory (byName ("Kick Roll Hold"));
         std::unique_ptr<juce::AudioProcessorEditor> ed3 (r.proc.createEditor());
         auto rollImg = ed3->createComponentSnapshot (ed3->getLocalBounds(), true, 1.0f);
         juce::File f4 (juce::File::getCurrentWorkingDirectory().getChildFile ("shots/ui_roll.png")); f4.deleteFile();

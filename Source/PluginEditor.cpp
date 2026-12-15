@@ -29,7 +29,7 @@ void StairDisplay::paintStep (juce::Graphics& g, juce::Rectangle<float> r)
     g.setColour (col::textDim);
     g.drawText ("SNIPPET", led.translated (14.0f, -2.0f).withWidth (70.0f).withHeight (14.0f), juce::Justification::centredLeft);
 
-    juce::String right = "STEP";
+    juce::String right = "STEP  |  " + fs::detectNames()[juce::jlimit (0, 4, (int) apv.getRawParameterValue (fs::id::stepDetect)->load())];
     if (scaled) right << "  |  " << fs::scales()[(size_t) s.scale].name;
     right << "  |  Loop " << fs::loopNames()[loopIdx] << "  |  Reset " << (resetN > 0 ? juce::String (resetN) : juce::String ("Off"));
     right << "  |  Snippet " << (cur < 0 ? juce::String ("-") : juce::String (cur + 1));
@@ -122,6 +122,28 @@ void StairDisplay::paint (juce::Graphics& g)
     if (scaled) right << "  |  " << fs::scales()[(size_t) s.scale].name;
     right << "  |  " << juce::String (bpm, 1) << " BPM";
     g.drawText (right, head, juce::Justification::centredRight);
+
+    // ROLL: say when the next roll comes, so it is clear the plugin is waiting and not broken
+    if (roll)
+    {
+        const int trig = (int) proc.apvts.getRawParameterValue (fs::id::trigger)->load();
+        juce::String when;
+        if (proc.engine.uiChunk.load() >= 0) when = "ROLLING";
+        else if (trig == 1) when = "Press HOLD (or play a MIDI note) to roll";
+        else
+        {
+            const double ppq = proc.engine.uiPpq.load();
+            const double rollBeats = fs::rollLenBeats (s.rollLen);
+            const double period = s.loopBars > 0 ? 4.0 * s.loopBars : rollBeats;
+            const double offset = s.loopBars > 0 ? period - juce::jmin (rollBeats, period) : 0.0;
+            const double next = offset + std::ceil ((ppq - offset - 1.0e-6) / period) * period;
+            when = juce::String (trig == 2 ? "Maybe next roll: bar " : "Next roll: bar ") + juce::String ((int) std::floor (next / 4.0 + 1.0e-6) + 1);
+        }
+        auto line = r.reduced (16.0f, 10.0f).withTrimmedTop (24.0f).removeFromTop (18.0f);
+        g.setFont (font (12.0f, true));
+        g.setColour (when == "ROLLING" ? col::hot : col::up);
+        g.drawText (when, line, juce::Justification::centredRight);
+    }
 
     auto area = r.reduced (16.0f).withTrimmedTop (34.0f).withTrimmedLeft (34.0f);
     if (plan.count == 0) return;
@@ -331,6 +353,7 @@ FractalShiftEditor::FractalShiftEditor (FractalShiftProcessor& p)
       rollLen (prm (fs::id::rollLen), "Roll Length", hook),
       rollFrom (prm (fs::id::rollFrom), "From", hook),
       rollTo (prm (fs::id::rollTo), "To", hook),
+      detectBox (prm (fs::id::stepDetect), "Snippets", hook),
       mode (prm (fs::id::mode), hook),
       rangeMode (prm (fs::id::rangeMode), hook),
       trigger (prm (fs::id::trigger), hook),
@@ -381,7 +404,7 @@ FractalShiftEditor::FractalShiftEditor (FractalShiftProcessor& p)
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &display, &presetBar, &undoBtn, &redoBtn, &abBtn, &initBtn, &grid, &scale, &range, &mode, &rangeMode,
              &trigger, &pitch, &fine, &chunks, &fade, &decay, &drift, &spread, &chance, &mix, &output, &hold, &meter,
-             &loopBox, &resetBox, &sens, &resetBtn, &rollEvery, &rollLen, &rollFrom, &rollTo, &rollShape, &rollPitch, &rollBuild })
+             &loopBox, &resetBox, &sens, &resetBtn, &detectBox, &rollEvery, &rollLen, &rollFrom, &rollTo, &rollShape, &rollPitch, &rollBuild })
         content.addAndMakeVisible (c);
 
     // dimming of controls that currently have no effect
@@ -398,6 +421,7 @@ FractalShiftEditor::FractalShiftEditor (FractalShiftProcessor& p)
     range.isDimmed = isRoll;
     rangeMode.isDimmed = [this] { return proc.isRollMode() || choiceIs (fs::id::range, 0); };
     decay.isDimmed = [this] { return proc.isStepMode() || proc.isRollMode(); };
+    sens.isDimmed  = [this] { return ! choiceIs (fs::id::stepDetect, 0); };
     abBtn.isLit = [this] { return proc.isB(); };
     undoBtn.isEnabledFn = [this] { return proc.undo.canUndo(); };
     redoBtn.isEnabledFn = [this] { return proc.undo.canRedo(); };
@@ -419,7 +443,7 @@ FractalShiftEditor::FractalShiftEditor (FractalShiftProcessor& p)
     decay.setHelpText ("Decay: every chunk gets quieter by this many dB.");
     drift.setHelpText ("Filter Drift: left = every chunk darker (low-pass), right = every chunk thinner (high-pass).");
     spread.setHelpText ("Ping-Pong: chunks alternate left and right.");
-    trigger.setHelpText ("Always: runs on every grid (ROLL: at the end of every loop). Hold: only while HOLD or a MIDI note is held. Chance: random per grid.");
+    trigger.setHelpText ("Always: runs on every grid (ROLL: in the last bar(s) of every N bars, see Every). Hold: only while HOLD or a MIDI note is held. Chance: random per grid.");
     hold.setHelpText ("HOLD: press and hold for a cascade (starts on the next grid line). Shift-click latches. MIDI notes do the same.");
     chance.setHelpText ("Chance: probability that a cascade starts on a grid line (Trigger = Chance).");
     mix.setHelpText ("Mix: dry/wet. 100 % = only the cascade between the live parts.");
@@ -434,7 +458,8 @@ FractalShiftEditor::FractalShiftEditor (FractalShiftProcessor& p)
     rollBuild.setHelpText ("Build: the roll starts quieter and grows to full level (0 % = all hits equal).");
     loopBox.setHelpText ("Loop Length (STEP): the step counter starts again at the original pitch every N bars, locked to the song position.");
     resetBox.setHelpText ("Reset After (STEP): start again after this many snippets. Works together with Loop Length.");
-    sens.setHelpText ("Sensitivity (STEP): how easily a new snippet is detected. Raise it if quiet hits are missed, lower it if one sound counts twice.");
+    sens.setHelpText ("Sensitivity (STEP, Snippets = Auto): how easily a new snippet is detected. Raise it if new notes are missed, lower it if one sound counts twice.");
+    detectBox.setHelpText ("Snippets (STEP): Auto finds every new hit or new note by itself. Every 1/4 ... Every 2 Bars = a new snippet on that grid, locked to the song (safest for loops).");
     resetBtn.setHelpText ("RESET (STEP): next snippet starts at the original pitch again. A MIDI note does the same.");
     mode.setHelpText ("Tape / Clean: cascade on the grid. STEP: every new snippet one step higher. ROLL: kick rolls that speed up and rise in pitch.");
 
@@ -464,6 +489,7 @@ void FractalShiftEditor::resized()
 
     // CASCADE  (16..406)
     grid.setBounds (32, 356, 170, 48);
+    detectBox.setBounds (32, 356, 170, 48);
     mode.setBounds (220, 372, 170, 30);
     const int ky = 424, kw = 88, kh = 118;
     pitch.setBounds (28, ky, kw, kh);
@@ -516,8 +542,9 @@ void FractalShiftEditor::updateModeVisibility()
         c->setVisible (m == 2);
     for (juce::Component* c : { (juce::Component*) &range, (juce::Component*) &rangeMode })
         c->repaint();
-    for (juce::Component* c : { (juce::Component*) &loopBox, (juce::Component*) &resetBox, (juce::Component*) &sens, (juce::Component*) &resetBtn })
+    for (juce::Component* c : { (juce::Component*) &loopBox, (juce::Component*) &resetBox, (juce::Component*) &sens, (juce::Component*) &resetBtn, (juce::Component*) &detectBox })
         c->setVisible (m == 1);
+    grid.setVisible (m == 0);
     for (juce::Component* c : { (juce::Component*) &grid, (juce::Component*) &chunks, (juce::Component*) &fade,
                                 (juce::Component*) &decay, (juce::Component*) &drift, (juce::Component*) &spread })
         c->repaint();
@@ -537,7 +564,7 @@ void FractalShiftEditor::timerCallback()
     }
     undoBtn.repaint(); redoBtn.repaint();
     updateModeVisibility();
-    for (juce::Component* c : { (juce::Component*) &fine, (juce::Component*) &rangeMode, (juce::Component*) &chance, (juce::Component*) &hold })
+    for (juce::Component* c : { (juce::Component*) &fine, (juce::Component*) &rangeMode, (juce::Component*) &chance, (juce::Component*) &hold, (juce::Component*) &sens })
         c->repaint();
 
     // info bar: help text of whatever is under the mouse

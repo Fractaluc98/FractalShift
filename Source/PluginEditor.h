@@ -86,7 +86,7 @@ private:
     PresetBar presetBar { proc };
     SmallButton undoBtn, redoBtn, abBtn, initBtn, resetBtn;
 
-    ui::ChoiceBox grid, scale, range, loopBox, resetBox, rollEvery, rollLen, rollFrom, rollTo;
+    ui::ChoiceBox grid, scale, range, loopBox, resetBox, rollEvery, rollLen, rollFrom, rollTo, detectBox;
     ui::Segmented mode, rangeMode, trigger, rollShape;
     ui::Knob pitch, fine, chunks, fade, decay, drift, spread, chance, mix, output, sens, rollPitch, rollBuild;
     ui::HoldPad hold;

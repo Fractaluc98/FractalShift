@@ -80,11 +80,11 @@ private:
     std::atomic<int> wantedLatency { 0 };
     int lastMode = -1;
 
-    static constexpr int numParams = 26;
+    static constexpr int numParams = 27;
     std::atomic<float>* p[numParams] {};
     enum { pGrid, pPitch, pFine, pChunks, pFade, pMode, pScale, pRange, pRangeMode,
            pDecay, pDrift, pSpread, pTrigger, pChance, pHold, pMix, pOut, pSens, pLoop, pReset,
-           pRollLen, pRollFrom, pRollTo, pRollShape, pRollPitch, pRollBuild };
+           pRollLen, pRollFrom, pRollTo, pRollShape, pRollPitch, pRollBuild, pDetect };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FractalShiftProcessor)
 };

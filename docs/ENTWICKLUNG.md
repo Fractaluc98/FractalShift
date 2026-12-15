@@ -1,5 +1,28 @@
 # FractalShift – Entwicklungsstand
 
+## v0.3.0 (15.12.2026)
+Fehlerbehebung nach dem Cubase-Test (Clean/Tape teils ohne Effekt oder fast stumm, Kickroll „geht nicht“, Step erkennt Schnipsel schlecht). Vorher mit einem Testlauf aller Presets nachgewiesen, danach erneut geprüft.
+
+**Tape/Clean: Kaskade kam aus dem Takt (Source/ShiftEngine.h)**
+- Fehler: Nach einem Preset- oder Reglerwechsel während der Wiedergabe startete die Kaskade auf der nächsten Grid-Linie, auch zwischen zwei Schlägen. Kurze Kaskaden (z. B. Hitech Stutter, 8 × 1/32 = 1 Schlag) nahmen dann immer nur den leisen Ausklang auf und verschluckten die Kicks (gemessen: Kick-Pegel 0,08 × Eingang).
+- Lösung: Nach einer Änderung oder einem Transport-Sprung wartet die nächste Kaskade auf den nächsten Schlag (bzw. ganzen Grid-Wert, wenn das Grid länger als ein Schlag ist). Jetzt 0,98 × Eingang. Vom Takt 1 aus gestartet klingt alles wie vorher.
+- Endet eine Kaskade genau auf der Grid-Linie, kommt der Live-Eingang mit 0,5 ms statt 2 ms Überblendung zurück: die Kick direkt nach einem Roll behält ihren vollen Anschlag.
+
+**ROLL: Presets rollten nur alle 8 bzw. 16 Takte**
+- Kick-Roll-Presets jetzt im letzten Takt von je 4 Takten (Takt 4, 8, 12 …), „Hitech Roll 4 Bars“ in Takt 5–8 von je 8.
+- Die Anzeige sagt jetzt, wann der nächste Roll kommt („Next roll: bar 8“), „ROLLING“ während des Rolls und bei Trigger Hold „Press HOLD“.
+
+**HOLD**: Steht Trigger auf Hold und nichts wird gehalten, pulsiert der HOLD-Knopf mit „PRESS TO PLAY“ (Presets Fill Before Drop, Hold Octave Roll, Kick Roll Hold).
+
+**STEP: neue Schnipsel-Erkennung (Source/OnsetDetector.h)**
+- Vorher nur Lautstärke: Tonwechsel ohne Pegelabfall wurden nicht erkannt (1 Ton pro Takt: 1 statt 8), bei hoher Empfindlichkeit viele Fehlauslöser (150 statt 8).
+- Jetzt Spektralfluss in Vierteltonbändern (FFT, ~43 ms Fenster) mit Vibrato-Unterdrückung, adaptiver Schwelle, Ausklang-Sperre und Suche nach dem echten Anschlag. Messung bei 60 %: Kick 32/32, 1/16-Plucks 128/128, Ton pro Takt (Saw/Sinus) 8/8, Vibrato und Rauschen 1 (keine Fehlauslöser). Akkordwechsel 4/8: dafür die neue Option unten.
+- Neuer Parameter „Snippets“ (angehängt, alte Projekte unverändert): Auto oder fest Every 1/4, 1/2, Bar, 2 Bars, an der Song-Position ausgerichtet. Sensitivity wird bei fester Einstellung ausgegraut.
+- 2 neue Presets am Ende der Liste: „Step Every Bar“, „Step Half Bar Minor“ (insgesamt 47).
+
+**Tests:** alle bestanden (Linux lokal), neu: [14] Preset-Wechsel während der Wiedergabe (alte Version fällt durch, neue besteht), [15] Roll in Takt 4 und 8, [16] Tonwechsel ohne Pegelabfall 8/8, Vibrato/Rauschen kein Fehlauslöser, feste Schnipsel 0 1 2 3.
+
+
 ## v0.2.0 (15.12.2026)
 Neu (Wünsche nach dem ersten Cubase-Test):
 

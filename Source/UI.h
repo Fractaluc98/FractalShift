@@ -367,11 +367,20 @@ public:
         g.setGradientFill (juce::ColourGradient (on ? col::hot.withAlpha (0.9f) : col::panelHi.brighter (0.15f), r.getX(), r.getY(),
                                                  on ? col::hot.darker (0.6f) : col::bg, r.getX(), r.getBottom(), false));
         g.fillRoundedRectangle (r.reduced (3.0f), 7.0f);
-        g.setColour (on ? col::hot : col::border.brighter (0.3f));
-        g.drawRoundedRectangle (r.reduced (3.0f), 7.0f, 1.2f);
+        // Trigger = Hold and nothing held: the pad pulses, so it is clear the plugin waits for it
+        const bool waiting = ! on && ! dim;
+        const float pulse = waiting ? 0.5f + 0.5f * std::sin ((float) juce::Time::getMillisecondCounter() * 0.006f) : 0.0f;
+        g.setColour (on ? col::hot : (waiting ? col::hot.withAlpha (0.35f + 0.6f * pulse) : col::border.brighter (0.3f)));
+        g.drawRoundedRectangle (r.reduced (3.0f), 7.0f, waiting ? 2.0f : 1.2f);
         g.setColour (on ? col::bg : (dim ? col::textDim : col::text));
         g.setFont (font (14.0f, true));
-        g.drawText (latched ? "LATCHED" : "HOLD", r, juce::Justification::centred);
+        g.drawText (latched ? "LATCHED" : "HOLD", r.withTrimmedBottom (waiting ? 14.0f : 0.0f), juce::Justification::centred);
+        if (waiting)
+        {
+            g.setFont (font (9.5f, true));
+            g.setColour (col::hot.withAlpha (0.6f + 0.4f * pulse));
+            g.drawText ("PRESS TO PLAY", r.withTrimmedTop (r.getHeight() * 0.55f), juce::Justification::centred);
+        }
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -394,6 +403,7 @@ private:
     {
         const bool now = active();
         if (now != lastActive) { lastActive = now; repaint(); }
+        else if (! now && ! (isDimmed && isDimmed())) repaint();   // keep the pulse moving
     }
     juce::RangedAudioParameter& param;
     std::function<bool()> active;
