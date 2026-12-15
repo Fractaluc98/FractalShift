@@ -30,6 +30,17 @@ namespace id
     static constexpr const char* hold      = "hold";
     static constexpr const char* mix       = "mix";
     static constexpr const char* output    = "output";
+    // v0.2 (appended)
+    static constexpr const char* sens      = "sens";
+    static constexpr const char* loopBars  = "loopBars";
+    static constexpr const char* resetCount = "resetCount";
+    // v0.2 ROLL mode (appended)
+    static constexpr const char* rollLen   = "rollLen";
+    static constexpr const char* rollFrom  = "rollFrom";
+    static constexpr const char* rollTo    = "rollTo";
+    static constexpr const char* rollShape = "rollShape";
+    static constexpr const char* rollPitch = "rollPitch";
+    static constexpr const char* rollBuild = "rollBuild";
 }
 
 // ---------------------------------------------------------------- grid
@@ -81,7 +92,18 @@ inline juce::StringArray scaleNames()
 
 inline const juce::StringArray& rangeNames()     { static const juce::StringArray n { "Off", juce::String::fromUTF8 ("\xc2\xb1" "12"), juce::String::fromUTF8 ("\xc2\xb1" "24"), juce::String::fromUTF8 ("\xc2\xb1" "36") }; return n; }
 inline const juce::StringArray& rangeModeNames() { static const juce::StringArray n { "Bounce", "Wrap" }; return n; }
-inline const juce::StringArray& modeNames()      { static const juce::StringArray n { "Tape", "Clean" }; return n; }
+inline const juce::StringArray& modeNames()      { static const juce::StringArray n { "Tape", "Clean", "Step", "Roll" }; return n; }
+inline const juce::StringArray& loopNames()      { static const juce::StringArray n { "Off", "1 Bar", "2 Bars", "4 Bars", "8 Bars", "16 Bars", "32 Bars", "64 Bars" }; return n; }
+inline int loopBarsFor (int index)               { static const int v[] = { 0, 1, 2, 4, 8, 16, 32, 64 }; return v[juce::jlimit (0, 7, index)]; }
+inline const juce::StringArray& rollLenNames()   { static const juce::StringArray n { "1/2 Bar", "1 Bar", "2 Bars", "4 Bars" }; return n; }
+inline double rollLenBeats (int i)               { static const double v[] = { 2, 4, 8, 16 }; return v[juce::jlimit (0, 3, i)]; }
+inline const juce::StringArray& rollFromNames()  { static const juce::StringArray n { "1/4", "1/8", "1/16" }; return n; }
+inline double rollFromBeats (int i)              { static const double v[] = { 1.0, 0.5, 0.25 }; return v[juce::jlimit (0, 2, i)]; }
+inline const juce::StringArray& rollToNames()    { static const juce::StringArray n { "1/8", "1/16", "1/32", "1/64" }; return n; }
+inline double rollToBeats (int i)                { static const double v[] = { 0.5, 0.25, 0.125, 0.0625 }; return v[juce::jlimit (0, 3, i)]; }
+inline const juce::StringArray& rollShapeNames() { static const juce::StringArray n { "Steps", "Smooth" }; return n; }
+inline const juce::StringArray& resetNames()     { static const juce::StringArray n { "Off", "2", "4", "8", "12", "16", "24", "32" }; return n; }
+inline int resetCountFor (int index)             { static const int v[] = { 0, 2, 4, 8, 12, 16, 24, 32 }; return v[juce::jlimit (0, 7, index)]; }
 inline const juce::StringArray& triggerNames()   { static const juce::StringArray n { "Always", "Hold", "Chance" }; return n; }
 
 // ---------------------------------------------------------------- settings snapshot
@@ -99,13 +121,19 @@ struct Settings
     float decayDb = 0.0f;    // dB per chunk
     float drift = 0.0f;      // -1..1
     float spread = 0.0f;     // 0..1
+    // ROLL
+    int rollLen = 1, rollFrom = 0, rollTo = 2, rollShape = 0;
+    float rollPitch = 12.0f, rollBuild = 0.5f;
+    int loopBars = 0;        // bars, 0 = off
 
     // Settings that change the shape of a running cascade (restart on change).
     bool structureEquals (const Settings& o) const
     {
         return grid == o.grid && pitch == o.pitch && std::abs (fine - o.fine) < 0.01f
             && chunks == o.chunks && mode == o.mode && scale == o.scale
-            && range == o.range && rangeMode == o.rangeMode;
+            && range == o.range && rangeMode == o.rangeMode
+            && rollLen == o.rollLen && rollFrom == o.rollFrom && rollTo == o.rollTo && rollShape == o.rollShape
+            && std::abs (rollPitch - o.rollPitch) < 0.01f;
     }
 };
 
@@ -121,11 +149,12 @@ struct Chunk
     float  hpHz = 0.0f;     // 0 = off
 };
 
-static constexpr int maxChunks = 128;
+static constexpr int maxChunks = 128;   // user "Chunks" range
+static constexpr int maxPlan = 256;     // plan capacity (rolls can have more hits)
 
 struct Plan
 {
-    std::array<Chunk, maxChunks> c {};
+    std::array<Chunk, maxPlan> c {};
     int count = 0;
     double total = 0.0;
 };
@@ -198,6 +227,78 @@ inline void computePlan (const Settings& s, double sliceLen, double maxTotal, do
     }
 }
 
+// ---------------------------------------------------------------- ROLL plan
+// One roll = rollLen beats, starting on a beat. Hits accelerate from rollFrom to rollTo
+// ("Steps": classic halving sections 1/4 -> 1/8 -> 1/16..., "Smooth": continuous accelerando).
+// Pitch glides over the roll (Scale Lock quantises every hit), volume builds up.
+inline void computeRollPlan (const Settings& s, double beatSamples, double sampleRate, Plan& plan)
+{
+    plan.count = 0; plan.total = 0;
+    const double len = rollLenBeats (s.rollLen);
+    double from = rollFromBeats (s.rollFrom), to = rollToBeats (s.rollTo);
+    if (to > from) to = from;
+
+    std::vector<double> starts;   // in beats
+    if (s.rollShape == 0)
+    {
+        double pos = 0, rate = from, segEnd = len * 0.5;
+        while (pos < len - 1.0e-9 && (int) starts.size() < maxPlan)
+        {
+            starts.push_back (pos);
+            pos += rate;
+            if (pos >= segEnd - 1.0e-9 && rate > to + 1.0e-9) { rate *= 0.5; segEnd += (len - segEnd) * 0.5; }
+        }
+    }
+    else
+    {
+        double pos = 0;
+        while (pos < len - 1.0e-9 && (int) starts.size() < maxPlan)
+        {
+            starts.push_back (pos);
+            const double x = pos / len;
+            pos += from * std::pow (to / from, std::pow (x, 0.8));
+        }
+    }
+
+    const auto& sc = scales()[(size_t) juce::jlimit (0, (int) scales().size() - 1, s.scale)];
+    for (size_t k = 0; k < starts.size(); ++k)
+    {
+        const double b0 = starts[k], b1 = k + 1 < starts.size() ? starts[k + 1] : len;
+        const double x = b0 / len;
+        Chunk ch;
+        double semis = s.rollPitch * x;
+        if (sc.size > 0 && k > 0)
+        {
+            // snap to the nearest scale note
+            const int base = (int) std::floor (semis);
+            double best = 0, bestD = 1.0e9;
+            for (int cand = base - 12; cand <= base + 12; ++cand)
+            {
+                const int pc = ((cand % 12) + 12) % 12;
+                bool in = false;
+                for (int i = 0; i < sc.size; ++i) in |= sc.steps[(size_t) i] == pc;
+                if (in && std::abs (cand - semis) < bestD) { bestD = std::abs (cand - semis); best = cand; }
+            }
+            semis = best;
+        }
+        ch.semis = k == 0 ? 0.0f : (float) semis;
+        ch.rate = std::pow (2.0, ch.semis / 12.0);
+        ch.start = b0 * beatSamples;
+        ch.length = (b1 - b0) * beatSamples;
+        ch.gain = (float) juce::Decibels::decibelsToGain (-18.0 * s.rollBuild * (1.0 - x), -120.0);
+        ch.pan = k == 0 ? 0.0f : ((k & 1) ? -s.spread : s.spread);
+        if (k > 0 && std::abs (s.drift) > 0.001f)
+        {
+            const double oct = std::abs (s.drift) * x * 8.0;
+            if (s.drift < 0) ch.lpHz = (float) juce::jmax (60.0, 18000.0 / std::pow (2.0, oct));
+            else             ch.hpHz = (float) juce::jmin (12000.0, 25.0 * std::pow (2.0, oct));
+        }
+        plan.c[(size_t) plan.count++] = ch;
+    }
+    plan.total = len * beatSamples;
+    juce::ignoreUnused (sampleRate);
+}
+
 // ---------------------------------------------------------------- layout
 inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
@@ -234,6 +335,20 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
               AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { id::output, 1 }, "Output", NormalisableRange<float> (-24.0f, 12.0f, 0.01f), 0.0f,
               AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " dB"; })));
+    // v0.2: STEP mode
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { id::sens, 1 }, "Sensitivity", NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.6f,
+              AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::loopBars, 1 }, "Loop Length", loopNames(), 5));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::resetCount, 1 }, "Reset After", resetNames(), 0));
+    // v0.2: ROLL mode
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::rollLen, 1 }, "Roll Length", rollLenNames(), 1));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::rollFrom, 1 }, "Roll From", rollFromNames(), 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::rollTo, 1 }, "Roll To", rollToNames(), 2));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { id::rollShape, 1 }, "Roll Shape", rollShapeNames(), 0));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { id::rollPitch, 1 }, "Roll Pitch", NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 12.0f,
+              AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " st"; })));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { id::rollBuild, 1 }, "Roll Build", NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.5f,
+              AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
     return l;
 }
 } // namespace fs

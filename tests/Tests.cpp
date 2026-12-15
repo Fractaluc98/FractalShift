@@ -57,6 +57,8 @@ struct Rig
     }
 };
 
+static juce::AudioBuffer<float>& zeroBuf() { static juce::AudioBuffer<float> b (2, 512); b.clear(); return b; }
+
 static std::vector<float> sine (double f, double sr, int n, float a = 0.5f)
 {
     std::vector<float> v ((size_t) n);
@@ -178,13 +180,17 @@ int main()
             Rig r; r.proc.loadFactory (i);
             if (f[(size_t) i].trigger == 1) r.set (fs::id::hold, 1);
             if (f[(size_t) i].trigger == 2) r.set (fs::id::chance, 1);
+            const bool stepPreset = f[(size_t) i].mode == 2;
             std::vector<float> right;
             auto in = sine (55, sr, (int) sr * 6, 0.5f);
+            if (f[(size_t) i].mode == 3 && f[(size_t) i].trigger == 0) in = sine (55, sr, (int) sr * 34, 0.5f);   // rolls come at the end of 8/16-bar loops
+            if (stepPreset)   // snippets: 0.3 s tone, 0.2 s pause
+                for (size_t k = 0; k < in.size(); ++k) if ((k % 24000) >= 14400) in[k] = 0.0f;
             auto out = r.run (in, &right);
             bool finite = true; float peak = 0;
             for (size_t k = 0; k < out.size(); ++k) { finite &= std::isfinite (out[k]) && std::isfinite (right[k]); peak = juce::jmax (peak, std::abs (out[k]), std::abs (right[k])); }
             const float j = juce::jmax (maxJump (out, 0, (int) out.size()), maxJump (right, 0, (int) right.size()));
-            const int cycles = r.proc.engine.uiCycleCount.load();
+            const int cycles = stepPreset ? r.proc.stepEngine.uiOnsets.load() : r.proc.engine.uiCycleCount.load();
             std::printf ("        %-18s peak %.2f  max step %.3f  cycles %d\n", f[(size_t) i].name, peak, j, cycles);
             CHECK (finite && peak < 1.0f && peak > 0.05f && cycles > 0, f[(size_t) i].name);
             CHECK (j < 0.2f, "  no click (sample jump < 0.2)");
@@ -263,6 +269,131 @@ int main()
         }
     }
 
+    std::printf ("\n[12] STEP mode: every snippet one semitone higher\n");
+    {
+        auto bursts = [&] (int count, double period, double len, double f0)
+        {
+            std::vector<float> v ((size_t) (period * sr * count + sr), 0.0f);
+            for (int b = 0; b < count; ++b)
+                for (int i = 0; i < (int) (len * sr); ++i)
+                {
+                    const float env = juce::jmin (1.0f, i / 48.0f) * juce::jmin (1.0f, ((float) (len * sr) - i) / 480.0f);
+                    v[(size_t) (b * period * sr + i)] = 0.5f * env * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f0 * i / sr);
+                }
+            return v;
+        };
+        Rig r; r.set (fs::id::mode, 2); r.set (fs::id::pitch, 1); r.set (fs::id::loopBars, 0);
+        r.proc.processBlock (zeroBuf(), *std::make_unique<juce::MidiBuffer>());
+        const int lat = r.proc.stepEngine.getLatency();
+        std::printf ("        latency %d samples (%.1f ms)\n", lat, lat * 1000.0 / sr);
+        CHECK (lat > 0 && lat < sr * 0.2, "latency reported and below 200 ms");
+        auto in = bursts (6, 0.5, 0.3, 440);
+        r.ph.ppq = 0;
+        auto out = r.run (in);
+        bool ok = true;
+        for (int b = 0; b < 6; ++b)
+        {
+            const int a0 = (int) (b * 0.5 * sr) + lat + 3000, a1 = (int) (b * 0.5 * sr) + lat + 12000;
+            const double f = freqOf (out, a0, a1, sr), want = 440.0 * std::pow (2.0, b / 12.0);
+            std::printf ("        snippet %d: %.1f Hz (want %.1f)\n", b + 1, f, want);
+            ok &= std::abs (f - want) < want * 0.004;
+        }
+        CHECK (ok, "snippet k is k semitones up");
+        std::printf ("        onsets %d step %d mode %d\n", r.proc.stepEngine.uiOnsets.load(), r.proc.stepEngine.uiStep.load(), (int) r.proc.isStepMode());
+        CHECK (r.proc.stepEngine.uiOnsets.load() == 6, "exactly 6 snippets detected");
+        CHECK (maxJump (out, 0, (int) out.size()) < 0.12f, "no clicks at the switches");
+
+        // loop length: 1 bar = 2 s at 120 bpm, 4 snippets per bar -> 0 1 2 3 0 1 2 3
+        Rig l; l.set (fs::id::mode, 2); l.set (fs::id::pitch, 1); l.set (fs::id::loopBars, 1);
+        auto o2 = l.run (bursts (8, 0.5, 0.3, 440));
+        juce::String seq;
+        for (int b = 0; b < 8; ++b)
+        {
+            const double f = freqOf (o2, (int) (b * 0.5 * sr) + lat + 3000, (int) (b * 0.5 * sr) + lat + 12000, sr);
+            seq << juce::roundToInt (12.0 * std::log2 (f / 440.0)) << " ";
+        }
+        std::printf ("        loop 1 bar: %s\n", seq.toRawUTF8());
+        CHECK (seq.trim() == "0 1 2 3 0 1 2 3", "loop length restarts the count on every bar");
+
+        Rig c; c.set (fs::id::mode, 2); c.set (fs::id::pitch, 2); c.set (fs::id::loopBars, 0); c.set (fs::id::resetCount, 1);
+        auto o3 = c.run (bursts (5, 0.5, 0.3, 440));
+        seq.clear();
+        for (int b = 0; b < 5; ++b)
+        {
+            const double f = freqOf (o3, (int) (b * 0.5 * sr) + lat + 3000, (int) (b * 0.5 * sr) + lat + 12000, sr);
+            seq << juce::roundToInt (12.0 * std::log2 (f / 440.0)) << " ";
+        }
+        std::printf ("        reset after 2, +2 st: %s\n", seq.toRawUTF8());
+        CHECK (seq.trim() == "0 2 0 2 0", "reset after N snippets");
+
+        // realistic: 8 kicks (pitch sweep, long decay) over a constant pad at -14 dB
+        for (float sensV : { 0.3f, 0.6f, 0.9f })
+        {
+            Rig k; k.set (fs::id::mode, 2); k.set (fs::id::sens, sensV);
+            std::vector<float> v ((size_t) (sr * 4.5), 0.0f);
+            for (size_t i = 0; i < v.size(); ++i) v[i] = 0.1f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 180.0 * i / sr);
+            for (int h = 0; h < 8; ++h)
+            {
+                double ph = 0;
+                for (int i = 0; i < (int) (0.45 * sr); ++i)
+                {
+                    const double tt = i / sr, f = 45.0 + 200.0 * std::exp (-tt * 40.0);
+                    ph += 2.0 * juce::MathConstants<double>::pi * f / sr;
+                    v[(size_t) (h * 0.5 * sr + i)] += 0.7f * (float) (std::sin (ph) * std::exp (-tt * 7.0));
+                }
+            }
+            k.run (v);
+            const int on = k.proc.stepEngine.uiOnsets.load();
+            std::printf ("        kicks over pad, sensitivity %.0f %%: %d of 8 detected\n", sensV * 100, on);
+            if (sensV >= 0.6f) CHECK (on == 8, "kick detection exact");
+        }
+
+        Rig d; d.set (fs::id::mode, 2); d.set (fs::id::mix, 0.0f);
+        d.proc.processBlock (zeroBuf(), *std::make_unique<juce::MidiBuffer>());
+        auto src = sine (300, sr, 48000);
+        auto o4 = d.run (src);
+        float err = 0;
+        for (int i = lat + 512 + 1000; i < 47000; ++i) err = juce::jmax (err, std::abs (o4[(size_t) i] - src[(size_t) (i - lat)]));
+        CHECK (err < 1.0e-5f, "Mix 0 = dry, exactly latency-aligned");
+    }
+
+    std::printf ("\n[13] ROLL mode: kick roll at the end of the loop\n");
+    {
+        fs::Settings st; st.mode = 3; st.rollLen = 1; st.rollFrom = 0; st.rollTo = 2; st.rollShape = 0;
+        fs::Plan pl; fs::computeRollPlan (st, 24000.0, sr, pl);
+        juce::String hits; for (int k = 0; k < pl.count; ++k) hits << pl.c[(size_t) k].start / 24000.0 << " ";
+        std::printf ("        steps hits (beats): %s\n", hits.toRawUTF8());
+        CHECK (hits.trim() == "0 1 2 2.5 3 3.25 3.5 3.625 3.75 3.875", "classic 1/4 > 1/8 > 1/16 > 1/32");
+        CHECK (std::abs (pl.total - 4 * 24000.0) < 1, "roll lasts exactly one bar");
+        st.rollShape = 1; fs::computeRollPlan (st, 24000.0, sr, pl);
+        bool mono = true; for (int k = 2; k < pl.count; ++k) mono &= pl.c[(size_t) k].length <= pl.c[(size_t) k - 1].length + 1;
+        CHECK (mono && pl.count > 10, "smooth roll keeps accelerating");
+
+        // kick every beat, roll every 2 bars, 1 bar long -> bar 2 is the roll
+        Rig r; r.set (fs::id::mode, 3); r.set (fs::id::loopBars, 2); r.set (fs::id::rollPitch, 12.0f); r.set (fs::id::rollBuild, 0.0f);
+        std::vector<float> v ((size_t) (sr * 4 * 2 + 4800), 0.0f);
+        for (int beat = 0; beat < 16; ++beat)
+        {
+            double ph = 0;
+            for (int i = 0; i < 20000; ++i)
+            {
+                const double tt = i / sr, f = 50.0 + 150.0 * std::exp (-tt * 30.0);
+                ph += 2.0 * juce::MathConstants<double>::pi * f / sr;
+                v[(size_t) (beat * 24000 + i)] = 0.7f * (float) (std::sin (ph) * std::exp (-tt * 6.0));
+            }
+        }
+        int maxChunk = -1;
+        auto out = r.run (v, nullptr, [&] (int) { maxChunk = juce::jmax (maxChunk, r.proc.engine.uiChunk.load()); });
+        const int rolls = r.proc.engine.uiCycleCount.load();
+        std::printf ("        rolls started: %d\n", rolls);
+        CHECK (rolls == 2, "one roll per 2-bar loop (bar 2 and bar 4)");
+        float err = 0; for (int i = 0; i < 4 * 24000; ++i) err = juce::jmax (err, std::abs (out[(size_t) i] - v[(size_t) i]));
+        CHECK (err < 1.0e-6f, "bar 1 untouched");
+        std::printf ("        last hit reached: %d of 10\n", maxChunk + 1);
+        CHECK (maxChunk >= 8, "the roll plays through to the 1/32 hits");
+        CHECK (maxJump (out, 0, (int) out.size()) < 0.2f, "no clicks");
+    }
+
     std::printf ("\n[11] UI snapshot\n");
     {
         Rig r; r.proc.loadFactory (8);
@@ -278,6 +409,18 @@ int main()
         CHECK (img.isValid(), "editor renders");
         ed->setSize (FractalShiftEditor::baseW * 3 / 4, FractalShiftEditor::baseH * 3 / 4);
         auto small = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        ed->setSize (FractalShiftEditor::baseW, FractalShiftEditor::baseH);
+        r.proc.loadFactory ((int) fs::factoryPresets().size() - 13);
+        r.run (sine (220, sr, 4800));
+        std::unique_ptr<juce::AudioProcessorEditor> ed2 (r.proc.createEditor());   // constructor syncs the mode layout
+        auto stepImg = ed2->createComponentSnapshot (ed2->getLocalBounds(), true, 1.0f);
+        juce::File f3 (juce::File::getCurrentWorkingDirectory().getChildFile ("shots/ui_step.png")); f3.deleteFile();
+        juce::FileOutputStream os3 (f3); juce::PNGImageFormat().writeImageToStream (stepImg, os3);
+        r.proc.loadFactory ((int) fs::factoryPresets().size() - 9);   // first roll preset
+        std::unique_ptr<juce::AudioProcessorEditor> ed3 (r.proc.createEditor());
+        auto rollImg = ed3->createComponentSnapshot (ed3->getLocalBounds(), true, 1.0f);
+        juce::File f4 (juce::File::getCurrentWorkingDirectory().getChildFile ("shots/ui_roll.png")); f4.deleteFile();
+        juce::FileOutputStream os4 (f4); juce::PNGImageFormat().writeImageToStream (rollImg, os4);
         juce::File f2 (juce::File::getCurrentWorkingDirectory().getChildFile ("shots/ui_small.png")); f2.deleteFile();
         juce::FileOutputStream os2 (f2); juce::PNGImageFormat().writeImageToStream (small, os2);
     }

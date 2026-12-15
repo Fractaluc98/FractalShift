@@ -111,10 +111,10 @@ public:
         }
         wasPlaying = hostClock;
 
-        const double g = gridBeats (settings.grid);
-        if (clockGrid != settings.grid)
+        const double g = clockBeats();
+        if (clockGrid != clockKey())
         {
-            clockGrid = settings.grid;
+            clockGrid = clockKey();
             lastGridIdx = (juce::int64) std::floor ((clockPpq + 1.0e-7) / g);
         }
 
@@ -127,7 +127,7 @@ public:
             if (gi != lastGridIdx)
             {
                 lastGridIdx = gi;
-                onBoundary (bpm);
+                onBoundary (bpm, (double) gi * g);
             }
             clockPpq += bps;
 
@@ -229,11 +229,11 @@ private:
     {
         if (cycle.active) abortCycle();
         clockPpq = ppq;
-        const double g = gridBeats (settings.grid);
+        const double g = clockBeats();
         lastGridIdx = (juce::int64) std::floor ((ppq + 1.0e-7) / g);
         const double into = ppq - (double) lastGridIdx * g;
         if (into < bps * 2.0) --lastGridIdx;   // we are on a boundary: let it fire
-        clockGrid = settings.grid;
+        clockGrid = clockKey();
     }
 
     void abortCycle()
@@ -245,8 +245,35 @@ private:
         liveStep = (float) (1.0 / abortSamples);
     }
 
-    bool shouldStart()
+    // Roll mode ticks on the "From" note value, everything else on the grid
+    double clockBeats() const { return settings.mode == 3 ? rollFromBeats (settings.rollFrom) : gridBeats (settings.grid); }
+    int clockKey() const      { return settings.mode == 3 ? 100 + settings.rollFrom : settings.grid; }
+
+    bool atRollPosition (double beat) const
     {
+        const double rollBeats = rollLenBeats (settings.rollLen);
+        if (settings.loopBars > 0)
+        {
+            const double loopBeats = 4.0 * settings.loopBars;
+            const double target = loopBeats - juce::jmin (rollBeats, loopBeats);   // roll ends exactly on the loop end
+            double pos = std::fmod (beat, loopBeats); if (pos < 0) pos += loopBeats;
+            return std::abs (pos - target) < 1.0e-4 || std::abs (pos - target - loopBeats) < 1.0e-4;
+        }
+        double pos = std::fmod (beat, rollBeats); if (pos < 0) pos += rollBeats;
+        return pos < 1.0e-4 || rollBeats - pos < 1.0e-4;
+    }
+
+    bool shouldStart (double beat)
+    {
+        if (settings.mode == 3)
+        {
+            switch (triggerMode)
+            {
+                case 1:  return holdActive();
+                case 2:  return atRollPosition (beat) && rng.nextFloat() < chance;
+                default: return atRollPosition (beat);
+            }
+        }
         switch (triggerMode)
         {
             case 1:  return holdActive();
@@ -255,7 +282,7 @@ private:
         }
     }
 
-    void onBoundary (double bpm)
+    void onBoundary (double bpm, double beat)
     {
         if (cycle.active)
         {
@@ -266,18 +293,25 @@ private:
             abortCycle();
         }
         restartPending = false;
-        if (shouldStart()) startCycle (bpm);
+        if (shouldStart (beat)) startCycle (bpm);
     }
 
     void startCycle (double bpm)
     {
         // kept fractional so long cascades do not drift against the host grid
-        const double slice = juce::jlimit (16.0, (double) maxSlice,
-                                           gridBeats (settings.grid) * 60.0 / bpm * sampleRate);
-        const double maxTotal = 16.0 * 60.0 / bpm * sampleRate; // 4 bars
-
-        Plan p;
-        computePlan (settings, slice, maxTotal, sampleRate, p);
+        const double beatSamples = 60.0 / bpm * sampleRate;
+        Plan& p = scratchPlan;
+        double slice;
+        if (settings.mode == 3)
+        {
+            computeRollPlan (settings, beatSamples, sampleRate, p);
+            slice = juce::jlimit (16.0, (double) maxSlice, p.count > 0 ? p.c[0].length : 16.0);
+        }
+        else
+        {
+            slice = juce::jlimit (16.0, (double) maxSlice, gridBeats (settings.grid) * beatSamples);
+            computePlan (settings, slice, 16.0 * beatSamples /* 4 bars */, sampleRate, p);
+        }
         if (p.count < 2) return;   // one chunk = plain pass-through, nothing to do
 
         const float entry = liveEnv;   // linear ramp position, gain = fade(entry)
@@ -401,9 +435,11 @@ private:
 
         const auto& ch = p.c[(size_t) cy.k];
         const double tIn = cy.t - ch.start;
-        const double fo = juce::jmin (cy.fadeOutSamples, ch.length * 0.5);
-        const double fi = juce::jmin (fadeInSamples, ch.length * 0.5);
-        float env = fade ((float) ((ch.length - tIn) / fo));
+        // tape chunks end where the source slice ends (rolls can be longer than the slice)
+        const double eLen = (cy.k > 0 && cy.mode != 1) ? juce::jmin (ch.length, cy.slice / ch.rate) : ch.length;
+        const double fo = juce::jmin (cy.fadeOutSamples, eLen * 0.5);
+        const double fi = juce::jmin (fadeInSamples, eLen * 0.5);
+        float env = fade ((float) ((eLen - tIn) / fo));
         float gainAll = 1.0f;
 
         if (isMain) { gainAll = fade (cy.entry); cy.entry = juce::jmin (1.0f, cy.entry + (float) (1.0 / abortSamples)); }
@@ -432,7 +468,7 @@ private:
             {
                 const int src = c;
                 float x;
-                if (cy.mode == 0)
+                if (cy.mode != 1)   // Tape and Roll
                 {
                     const double t0 = tIn * ch.rate;
                     x = readLevel (s, src, levelForRate (ch.rate), t0);
@@ -483,6 +519,7 @@ private:
     juce::SmoothedValue<float> mixS, outS;
 
     Cycle cycle, tail;
+    Plan scratchPlan;
     float liveEnv = 1.0f, liveStep = 1.0f;
     double fadeInSamples = 22, abortSamples = 88;
 

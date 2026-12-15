@@ -4,14 +4,15 @@
 static const char* paramOrder[] = { fs::id::grid, fs::id::pitch, fs::id::fine, fs::id::chunks, fs::id::fadeOut,
                                     fs::id::mode, fs::id::scale, fs::id::range, fs::id::rangeMode, fs::id::decay,
                                     fs::id::drift, fs::id::spread, fs::id::trigger, fs::id::chance, fs::id::hold,
-                                    fs::id::mix, fs::id::output };
+                                    fs::id::mix, fs::id::output, fs::id::sens, fs::id::loopBars, fs::id::resetCount,
+                                    fs::id::rollLen, fs::id::rollFrom, fs::id::rollTo, fs::id::rollShape, fs::id::rollPitch, fs::id::rollBuild };
 
 FractalShiftProcessor::FractalShiftProcessor()
     : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
                                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, &undo, "FractalShift", fs::createLayout())
 {
-    for (int i = 0; i < 17; ++i)
+    for (int i = 0; i < numParams; ++i)
         p[i] = apvts.getRawParameterValue (paramOrder[i]);
     engine.setRandomSeed (juce::Time::currentTimeMillis());
 }
@@ -26,6 +27,10 @@ bool FractalShiftProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 void FractalShiftProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate, getTotalNumOutputChannels());
+    stepEngine.prepare (sampleRate, getTotalNumOutputChannels());
+    lastMode = -1;
+    wantedLatency.store (isStepMode() ? stepEngine.getLatency() : 0);
+    setLatencySamples (wantedLatency.load());
 }
 
 fs::Settings FractalShiftProcessor::currentSettings() const
@@ -43,6 +48,13 @@ fs::Settings FractalShiftProcessor::currentSettings() const
     s.decayDb   = p[pDecay]->load();
     s.drift     = p[pDrift]->load();
     s.spread    = p[pSpread]->load();
+    s.rollLen   = (int) p[pRollLen]->load();
+    s.rollFrom  = (int) p[pRollFrom]->load();
+    s.rollTo    = (int) p[pRollTo]->load();
+    s.rollShape = (int) p[pRollShape]->load();
+    s.rollPitch = p[pRollPitch]->load();
+    s.rollBuild = p[pRollBuild]->load();
+    s.loopBars  = fs::loopBarsFor ((int) p[pLoop]->load());
     return s;
 }
 
@@ -51,10 +63,28 @@ void FractalShiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     juce::ScopedNoDenormals noDenormals;
     for (int c = getTotalNumInputChannels(); c < getTotalNumOutputChannels(); ++c)
         buffer.clear (c, 0, buffer.getNumSamples());
+    // never let a broken input (NaN/Inf from another plugin) poison the detectors and filters
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+    {
+        auto* d = buffer.getWritePointer (c);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            if (! std::isfinite (d[i])) d[i] = 0.0f;
+    }
+
+    const int mode = (int) p[pMode]->load();
+    const bool step = mode == 2;
+    if (mode != lastMode)
+    {
+        if (step) stepEngine.resetAll();
+        lastMode = mode;
+        const int lat = step ? stepEngine.getLatency() : 0;
+        if (lat != wantedLatency.load()) { wantedLatency.store (lat); triggerAsyncUpdate(); }
+    }
 
     for (const auto m : midi)
     {
         const auto msg = m.getMessage();
+        if (step && msg.isNoteOn()) stepEngine.requestReset();   // MIDI note = start counting again
         if (msg.isNoteOn())  engine.noteOn();
         else if (msg.isNoteOff()) engine.noteOff();
         else if (msg.isAllNotesOff() || msg.isAllSoundOff()) engine.allNotesOff();
@@ -73,6 +103,18 @@ void FractalShiftProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             if (auto ppq = pos->getPpqPosition())  t.ppq = *ppq; else t.hostValid = false;
             t.playing = pos->getIsPlaying();
         }
+    if (step)
+    {
+        stepEngine.setSettings (currentSettings());
+        stepEngine.setSensitivity (p[pSens]->load());
+        stepEngine.setLoopBars (fs::loopBarsFor ((int) p[pLoop]->load()));
+        stepEngine.setResetCount (fs::resetCountFor ((int) p[pReset]->load()));
+        stepEngine.setMix (p[pMix]->load());
+        stepEngine.setOutputDb (p[pOut]->load());
+        fs::StepEngine::Timing st { t.hostValid, t.playing, t.ppq, t.bpm };
+        stepEngine.process (buffer, st);
+        return;
+    }
     engine.process (buffer, t);
 }
 
@@ -131,6 +173,9 @@ void FractalShiftProcessor::loadFactory (int index)
     m[fs::id::decay] = d.decay;          m[fs::id::drift] = d.drift;           m[fs::id::spread] = d.spread;
     m[fs::id::trigger] = (float) d.trigger; m[fs::id::chance] = d.chance;      m[fs::id::mix] = d.mix;
     m[fs::id::output] = d.outDb;
+    m[fs::id::sens] = d.sens;            m[fs::id::loopBars] = (float) d.loop;  m[fs::id::resetCount] = (float) d.resetAfter;
+    m[fs::id::rollLen] = (float) d.rollLen; m[fs::id::rollFrom] = (float) d.rollFrom; m[fs::id::rollTo] = (float) d.rollTo;
+    m[fs::id::rollShape] = (float) d.rollShape; m[fs::id::rollPitch] = d.rollPitch; m[fs::id::rollBuild] = d.rollBuild;
     currentFactory = index;
     currentUserFile = juce::File();
     applyValues (m, d.name);

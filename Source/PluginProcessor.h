@@ -1,9 +1,10 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "ShiftEngine.h"
+#include "StepEngine.h"
 #include "Presets.h"
 
-class FractalShiftProcessor : public juce::AudioProcessor
+class FractalShiftProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     FractalShiftProcessor();
@@ -52,6 +53,11 @@ public:
     juce::UndoManager undo;
     juce::AudioProcessorValueTreeState apvts;
     fs::ShiftEngine engine;
+    fs::StepEngine stepEngine;
+    bool isStepMode() const { return (int) p[pMode]->load() == 2; }
+    bool isRollMode() const { return (int) p[pMode]->load() == 3; }
+    float peakL() const { return isStepMode() ? stepEngine.uiPeakL.load() : engine.uiPeakL.load(); }
+    float peakR() const { return isStepMode() ? stepEngine.uiPeakR.load() : engine.uiPeakR.load(); }
     std::atomic<int> presetVersion { 0 };
 
     fs::Settings currentSettings() const;
@@ -70,9 +76,15 @@ private:
     juce::ValueTree abOther;
     bool abIsB = false;
 
-    std::atomic<float>* p[17] {};
+    void handleAsyncUpdate() override { setLatencySamples (wantedLatency.load()); }
+    std::atomic<int> wantedLatency { 0 };
+    int lastMode = -1;
+
+    static constexpr int numParams = 26;
+    std::atomic<float>* p[numParams] {};
     enum { pGrid, pPitch, pFine, pChunks, pFade, pMode, pScale, pRange, pRangeMode,
-           pDecay, pDrift, pSpread, pTrigger, pChance, pHold, pMix, pOut };
+           pDecay, pDrift, pSpread, pTrigger, pChance, pHold, pMix, pOut, pSens, pLoop, pReset,
+           pRollLen, pRollFrom, pRollTo, pRollShape, pRollPitch, pRollBuild };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FractalShiftProcessor)
 };

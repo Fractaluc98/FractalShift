@@ -9,8 +9,11 @@ public:
     explicit StairDisplay (FractalShiftProcessor& p) : proc (p) {}
     void paint (juce::Graphics& g) override;
 private:
+    void paintStep (juce::Graphics& g, juce::Rectangle<float> r);
     FractalShiftProcessor& proc;
     fs::Plan plan;
+    int lastOnsets = 0;
+    juce::uint32 onsetTime = 0;
 };
 
 class PresetBar : public juce::Component
@@ -81,14 +84,16 @@ private:
 
     StairDisplay display { proc };
     PresetBar presetBar { proc };
-    SmallButton undoBtn, redoBtn, abBtn, initBtn;
+    SmallButton undoBtn, redoBtn, abBtn, initBtn, resetBtn;
 
-    ui::ChoiceBox grid, scale, range;
-    ui::Segmented mode, rangeMode, trigger;
-    ui::Knob pitch, fine, chunks, fade, decay, drift, spread, chance, mix, output;
+    ui::ChoiceBox grid, scale, range, loopBox, resetBox, rollEvery, rollLen, rollFrom, rollTo;
+    ui::Segmented mode, rangeMode, trigger, rollShape;
+    ui::Knob pitch, fine, chunks, fade, decay, drift, spread, chance, mix, output, sens, rollPitch, rollBuild;
     ui::HoldPad hold;
     ui::Meter meter;
 
     juce::String info;
     int lastPresetVersion = -1;
+    int lastModeShown = -1;
+    void updateModeVisibility();
 };
